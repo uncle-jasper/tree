@@ -358,6 +358,10 @@
   //              'screensaver' (always the whole window).
   //   idleMinutes  minutes before the screensaver starts (1–15, default 5);
   //              stage.setIdleMinutes() changes it
+  //   onScreensaver  called with true when the screensaver starts, false
+  //              when it ends. With stage.screensaver.poke() (someone did
+  //              something, elsewhere) and .wake() (end it now), an app
+  //              whose writing is in a frame drives one screensaver for both.
   //   contained  layers fill the `layers` element instead of the window:
   //              absolutely placed, sized to it. Layer elements carry the
   //              class tp-layer (tp-behind or tp-front), for the app's CSS.
@@ -391,7 +395,7 @@
     const backdropClass = opts.backdropClass || 'tp-backdrop';
     const uid = 'tp' + (++stageCount);
     let current = null, setVars = [], setClasses = [], layers = [], styleEl = null, rains = [];
-    const saver = makeSaver(opts.idleMinutes);
+    const saver = makeSaver(opts.idleMinutes, opts.onScreensaver);
 
     function style(cssText) {
       if (!styleEl) { styleEl = doc.createElement('style'); styleEl.id = uid + '-style'; doc.head.appendChild(styleEl); }
@@ -538,7 +542,7 @@ ${r}${w}-button:single-button:horizontal:increment { background-image: ${arrow('
     // screensaver ─ after a while with no typing, touching or mouse
     // movement, the window fades to black and the stars fly. Any key, click
     // or touch brings the writing back, and that first key isn't typed.
-    function makeSaver(minutes) {
+    function makeSaver(minutes, onChange) {
       const sv = { effect: null, on: false, last: Date.now(), delay: 0, canvas: null, raf: 0, timer: 0, stars: [] };
       const reduce = () => win.matchMedia && win.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const setDelay = m => { sv.delay = Math.round(num(m, 1, 15, 5)) * 60000; };
@@ -608,11 +612,14 @@ ${r}${w}-button:single-button:horizontal:increment { background-image: ${arrow('
         sv.raf = win.requestAnimationFrame(frame);
         void sv.canvas.offsetWidth;
         sv.canvas.style.opacity = '1';
+        if (onChange) onChange(true);
       }
       function hide(now) {
         sv.last = Date.now();
         if (!sv.on && !now) return;
+        const was = sv.on;
         sv.on = false;
+        if (was && onChange) onChange(false);
         const cv = sv.canvas;
         if (!cv) return;
         cv.style.transition = 'opacity 0.25s';
@@ -633,6 +640,8 @@ ${r}${w}-button:single-button:horizontal:increment { background-image: ${arrow('
           if (!effect && was) { hide(true); listen(false); doc.removeEventListener('visibilitychange', visibility); win.clearInterval(sv.timer); }
         },
         setDelay(m) { setDelay(m); sv.last = Date.now(); },
+        poke() { sv.last = Date.now(); },
+        wake() { hide(); },
         show, hide: () => hide(true), tick,
         get on() { return sv.on; }, get delay() { return sv.delay; }, get canvas() { return sv.canvas; }, get stars() { return sv.stars; },
       };
