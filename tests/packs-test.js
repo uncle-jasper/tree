@@ -25,6 +25,28 @@ async function test(name, fn) {
 }
 const shelf = id => JSON.parse(fs.readFileSync(path.join(PACKS_DIR, 'packs', id + '.tree-pack.json'), 'utf8'));
 const clone = o => JSON.parse(JSON.stringify(o));
+// A small pack with every desktop effect (the Desktop '95 requests).
+const D95 = {
+  treePack: 1, id: 'desk-test', name: 'Desk test', version: '1.0.0', description: 'Test pack.', everyday: 'win',
+  themes: [
+    { id: 'win', name: 'win', light: true,
+      colors: { bg: '#ffffff', surface: '#c0c0c0', text: '#000000', accent: '#000080', muted: '#808080', border: '#808080' },
+      effects: [
+        { type: 'bevel', switch: 'bevels', on: true, light: '#ffffff', shadow: '#808080', dark: '#000000' },
+        { type: 'scrollbars', switch: 'grey scrollbars', on: true, face: '#c0c0c0' },
+        { type: 'titlebar', style: 'windows', switch: 'title bar', choice: "'95 flat", on: true, color: '#000080' },
+        { type: 'titlebar', style: 'windows', switch: 'title bar', choice: "'98 fade", color: '#000080', fade: '#1084d0' },
+        { type: 'screensaver', style: 'stars', switch: 'screensaver', on: true, fps: 15 },
+      ] },
+    { id: 'mac', name: 'mac', light: true,
+      colors: { bg: '#8a9ce8', surface: '#dddddd', text: '#000000', accent: '#1c2270', muted: '#3a4680', border: '#000000' },
+      effects: [
+        { type: 'titlebar', style: 'mac', switch: 'title bar', on: true },
+        { type: 'screensaver', style: 'stars', switch: 'screensaver', on: true, fps: 15 },
+      ] },
+  ],
+};
+const desk = TP.check(D95).pack;
 
 (async () => {
   console.log('reading packs');
@@ -162,6 +184,59 @@ const clone = o => JSON.parse(JSON.stringify(o));
     const back = TP.fromMemory(m);
     assert.deepStrictEqual(back.colors, t.colors); assert.strictEqual(back.effects.length, 0);
     assert.strictEqual(TP.fromMemory({ colors: { bg: 'url(x)' } }), null);
+  });
+
+  console.log('desktop effects: bevel, scrollbars, title bar, screensaver');
+  await test('the new effects are read, with their defaults', () => {
+    const [b, sb, t95, t98, ss] = desk.themes[0].effects;
+    assert.deepStrictEqual(b, { type: 'bevel', light: '#ffffff', shadow: '#808080', dark: '#000000', switch: 'bevels', on: true });
+    assert.deepStrictEqual([sb.face, sb.light, sb.arrows], ['#c0c0c0', null, null]);
+    assert.deepStrictEqual([t95.style, t95.color, t95.fade, t95.text, t95.choice, t95.on], ['windows', '#000080', null, '#ffffff', "'95 flat", true]);
+    assert.deepStrictEqual([t98.fade, t98.choice, t98.on], ['#1084d0', "'98 fade", false]);
+    assert.deepStrictEqual([ss.style, ss.color, ss.density, ss.speed, ss.size, ss.fps], ['stars', '#ffffff', 1, 1, 1, 15]);
+    const mac = desk.themes[1].effects[0];
+    assert.deepStrictEqual([mac.style, mac.stripes], ['mac', null]);
+    const d = TP.check({ ...D95, themes: [{ ...D95.themes[0], effects: [{ type: 'bevel' }, { type: 'screensaver', style: 'stars', fps: 3, size: 9 }] }] }).pack.themes[0].effects;
+    assert.deepStrictEqual([d[0].light, d[0].shadow, d[0].dark, d[1].fps, d[1].size], ['#ffffff', '#808080', '#000000', 6, 3]);
+    assert.ok(!desk.newerEffects, 'nothing here is from a newer version');
+  });
+  await test('effects from a newer format are noted on the pack, and the note survives a re-check', () => {
+    const cases = [{ type: 'hologram' }, { type: 'particles', style: 'confetti' }, { type: 'titlebar', style: 'amiga' }, { type: 'screensaver', style: 'pipes' }];
+    for (const e of cases) {
+      const r = TP.check({ ...D95, everyday: 'mac', themes: [{ ...D95.themes[1], effects: [e] }] });
+      assert.ok(r.ok && r.pack.newerEffects === true, JSON.stringify(e));
+      assert.ok(TP.check(JSON.parse(JSON.stringify(r.pack))).pack.newerEffects, 'lost on re-check');
+    }
+    assert.ok(!TP.check(shelf('rain')).pack.newerEffects);
+    assert.ok(!TP.check({ ...D95, everyday: 'mac', themes: [{ ...D95.themes[1], effects: [{ type: 'light' }, { type: 'glow', target: 'body' }] }] }).pack.newerEffects,
+      'a broken effect of a known type is not "newer"');
+  });
+  await test('a choice switch: off and each choice, starting on the one marked on', () => {
+    const win = desk.themes[0];
+    const tb = TP.switchesOf(win).find(s => s.label === 'title bar');
+    assert.deepStrictEqual(tb.choices, ["'95 flat", "'98 fade"]); assert.strictEqual(tb.start, "'95 flat");
+    const bars = c => TP.activeEffects(win, c).filter(e => e.type === 'titlebar').map(e => e.choice);
+    assert.deepStrictEqual(bars({}), ["'95 flat"]);
+    assert.deepStrictEqual(bars({ 'title bar': "'98 fade" }), ["'98 fade"]);
+    assert.deepStrictEqual(bars({ 'title bar': 'off' }), []);
+    assert.deepStrictEqual(bars({ 'title bar': false }), []);
+    assert.deepStrictEqual(bars({ 'title bar': 'gone' }), ["'95 flat"], 'an unknown saved choice falls back to the start');
+    assert.strictEqual(TP.switchValue(tb, { 'title bar': "'98 fade" }), "'98 fade");
+    assert.strictEqual(TP.switchValue(TP.switchesOf(win)[0], {}), true);
+    // Plain switches are unchanged.
+    assert.deepStrictEqual(TP.switchesOf(desk.themes[1]).find(s => s.label === 'title bar'), { label: 'title bar', on: true });
+  });
+  await test('the screensaver switch is remembered for the whole pack', () => {
+    const [win, mac] = desk.themes, store = {};
+    assert.ok(TP.switchesOf(win).find(s => s.label === 'screensaver').pack);
+    TP.setChoice(store, 'desk-test', win, 'screensaver', false);
+    TP.setChoice(store, 'desk-test', win, 'bevels', false);
+    assert.deepStrictEqual(store, { 'desk-test/*': { screensaver: false }, 'desk-test/win': { bevels: false } });
+    assert.deepStrictEqual(TP.choicesFor(store, 'desk-test', mac), { screensaver: false });
+    assert.deepStrictEqual(TP.choicesFor(store, 'desk-test', win), { bevels: false, screensaver: false });
+    assert.ok(!TP.activeEffects(mac, TP.choicesFor(store, 'desk-test', mac)).some(e => e.type === 'screensaver'));
+    // A stray per-theme value for a whole-pack switch is ignored.
+    assert.deepStrictEqual(TP.choicesFor({ 'desk-test/mac': { screensaver: false } }, 'desk-test', mac), {});
   });
 
   console.log('in the browser');
@@ -354,6 +429,92 @@ async function browserTests() {
     assert.strictEqual(r.animations, 0);
   });
 
+  await test('bevel and title bar: classes and colors on root for the app, and the chunky scrollbars', async () => {
+    const page = await browser.newPage();
+    await page.goto(url + 'tests/blank.html');
+    const r = await page.evaluate(([win, mac]) => {
+      const stage = TreePacks.createStage(), b = document.body, v = k => b.style.getPropertyValue(k);
+      const out = {};
+      stage.apply(win, {});
+      out.win = { cls: [...b.classList].sort(), light: v('--bevel-light'), face: v('--sb-face'), arrows: v('--sb-arrows'),
+        bar: v('--titlebar'), fade: v('--titlebar-fade'), text: v('--titlebar-text'),
+        css: document.querySelector('style[id$="-style"]').textContent.includes('::-webkit-scrollbar-thumb') };
+      stage.apply(win, { 'title bar': "'98 fade", bevels: false });
+      out.fade = { cls: [...b.classList].sort(), fade: v('--titlebar-fade'), light: v('--bevel-light'),
+        css: document.querySelector('style[id$="-style"]').textContent.includes('::-webkit-scrollbar') };
+      stage.apply(mac, {});
+      out.mac = { cls: [...b.classList].sort(), stripes: v('--titlebar-stripes') };
+      stage.destroy();
+      out.after = { cls: b.className, style: b.getAttribute('style') };
+      return out;
+    }, desk.themes);
+    await page.close();
+    assert.deepStrictEqual(r.win.cls, ['tp-bevel', 'tp-titlebar', 'tp-titlebar-windows']);
+    assert.deepStrictEqual([r.win.light, r.win.face, r.win.arrows, r.win.bar, r.win.fade, r.win.text], ['#ffffff', '#c0c0c0', '#000000', '#000080', '#000080', '#ffffff']);
+    assert.ok(r.win.css, 'scrollbar CSS missing');
+    assert.deepStrictEqual(r.fade.cls, ['tp-titlebar', 'tp-titlebar-windows']);
+    assert.deepStrictEqual([r.fade.fade, r.fade.light, r.fade.css], ['#1084d0', '', false]);
+    assert.deepStrictEqual(r.mac.cls, ['tp-titlebar', 'tp-titlebar-mac']);
+    assert.strictEqual(r.mac.stripes, '#acacac', 'default stripes: a darker shade of the bar color');
+    assert.deepStrictEqual(r.after, { cls: '', style: null });
+  });
+
+  await test('screensaver: starts after the delay, any key ends it without typing, off when switched off', async () => {
+    const page = await browser.newPage();
+    await page.clock.install({ time: new Date('2026-11-12T01:30:00Z') });
+    await page.goto(url + 'tests/blank.html');
+    await page.evaluate(win => {
+      const ta = document.createElement('textarea'); ta.id = 'ta'; document.body.appendChild(ta); ta.focus();
+      window.stage = TreePacks.createStage({ idleMinutes: 2 }); stage.apply(win, {});
+    }, desk.themes[0]);
+    const on = () => page.evaluate(() => stage.screensaver.on);
+    await page.clock.runFor(110000);
+    assert.ok(!(await on()), 'too early');
+    await page.keyboard.type('ab');
+    await page.clock.runFor(110000);
+    assert.ok(!(await on()), 'typing should restart the wait');
+    await page.clock.runFor(12000);
+    assert.ok(await on(), 'should be on after 2 minutes');
+    const shown = await page.evaluate(() => { const c = stage.screensaver.canvas; return { inDoc: c.isConnected, z: getComputedStyle(c).zIndex, stars: stage.screensaver.stars.length }; });
+    assert.ok(shown.inDoc && +shown.z > 1e9 && shown.stars > 100, JSON.stringify(shown));
+    await page.keyboard.press('x');
+    assert.ok(!(await on()), 'a key should end it');
+    assert.strictEqual(await page.$eval('#ta', t => t.value), 'ab', 'the waking key must not be typed');
+    await page.keyboard.press('y');
+    assert.strictEqual(await page.$eval('#ta', t => t.value), 'aby', 'later keys type as normal');
+    // Touch or click ends it too.
+    await page.evaluate(() => stage.screensaver.show());
+    await page.mouse.click(10, 10);
+    assert.ok(!(await on()), 'a click should end it');
+    // Switched off: never starts. Another theme without it: gone.
+    await page.evaluate(win => stage.apply(win, { screensaver: false }), desk.themes[0]);
+    await page.clock.runFor(200000);
+    assert.ok(!(await on()), 'switched off');
+    await page.evaluate(win => { stage.apply(win, {}); stage.setIdleMinutes(1); }, desk.themes[0]);
+    await page.clock.runFor(62000);
+    assert.ok(await on(), 'the delay can be changed');
+    await page.evaluate(t => stage.apply(t, {}), TP.check(shelf('rain')).pack.themes[0]);
+    assert.ok(!(await on()) && !(await page.evaluate(() => stage.screensaver.canvas.isConnected)), 'a theme without it removes it');
+    await page.close();
+  });
+
+  await test('screensaver under reduced motion: still stars', async () => {
+    const ctx = await browser.newContext({ reducedMotion: 'reduce' });
+    const page = await ctx.newPage();
+    await page.goto(url + 'tests/blank.html');
+    const r = await page.evaluate(async win => {
+      const stage = TreePacks.createStage(); stage.apply(win, {}); stage.screensaver.show();
+      const z = () => stage.screensaver.stars.map(s => s.z).join();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const a = z(); await new Promise(r => setTimeout(r, 300)); const b = z();
+      const c = stage.screensaver.canvas, px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let lit = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 60) lit++;
+      return { same: a === b, lit };
+    }, desk.themes[0]);
+    await ctx.close();
+    assert.ok(r.same, 'stars moved'); assert.ok(r.lit > 50, 'no stars drawn');
+  });
+
   await treeTests(browser, url);
   srv.close();
   await browser.close();
@@ -414,7 +575,8 @@ async function treeTests(browser, url) {
     await page.click('#btn-packs');
     await page.waitForSelector('#packs-shelf .pk-btn.go');
     const offered = await page.$$eval('#packs-shelf .pk-name', els => els.map(e => e.firstChild.textContent));
-    assert.deepStrictEqual(offered.sort(), ['judgment day', 'rain']);
+    const listed = JSON.parse(fs.readFileSync(path.join(PACKS_DIR, 'index.json'), 'utf8')).packs.map(p => p.name.toLowerCase());
+    assert.deepStrictEqual(offered.sort(), listed.sort());
     await page.click('#packs-shelf .pk:has-text("judgment day") .pk-btn.go');
     await page.waitForFunction(() => packs.installed['judgment-day']);
     assert.match(await page.textContent('#packs-note'), /judgment day installed/);
@@ -462,7 +624,8 @@ async function treeTests(browser, url) {
     const { ctx, page } = await open(null, { 'tree-packs': JSON.stringify({ installed: { rain: old }, seen: {} }) });
     await page.click('#theme-label');
     await page.waitForFunction(() => packs.shelfState === 'ok');
-    assert.strictEqual(await page.textContent('#packs-new'), '2 new');
+    const listed = JSON.parse(fs.readFileSync(path.join(PACKS_DIR, 'index.json'), 'utf8')).packs.length;
+    assert.strictEqual(await page.textContent('#packs-new'), listed + ' new', 'every shelf pack: the update and the rest');
     await page.click('#btn-packs');
     await page.click('#packs-installed .pk-btn:has-text("update")');
     const shelfVersion = JSON.parse(fs.readFileSync(path.join(PACKS_DIR, 'packs', 'rain.tree-pack.json'), 'utf8')).version;
@@ -509,6 +672,63 @@ async function treeTests(browser, url) {
     assert.deepStrictEqual(errors, []);
   });
 
+  await test('Tree: desktop effects — bevels, a title bar choice, one screensaver switch for the pack', async () => {
+    const { ctx, page, errors } = await open(null);
+    const r = await page.evaluate(p => { const x = installPack(p); return x.ok; }, D95);
+    assert.ok(r);
+    await page.evaluate(() => selectPackTheme('desk-test', 'win'));
+    const cls = () => page.evaluate(() => ['tp-bevel', 'tp-titlebar-windows', 'tp-titlebar-mac'].filter(c => document.body.classList.contains(c)));
+    assert.deepStrictEqual(await cls(), ['tp-bevel', 'tp-titlebar-windows']);
+    await page.click('#theme-label');
+    const sel = await page.$eval('#theme-switches select.switch-choice', s => [...s.options].map(o => o.value));
+    assert.deepStrictEqual(sel, ['off', "'95 flat", "'98 fade"]);
+    await page.selectOption('#theme-switches select.switch-choice', "'98 fade");
+    assert.strictEqual(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--titlebar-fade').trim()), '#1084d0');
+    await page.selectOption('#theme-switches select.switch-choice', 'off');
+    assert.deepStrictEqual(await cls(), ['tp-bevel']);
+    // The screensaver's wait sits beside its switch, and is shared with Ginkgo.
+    await page.selectOption('#theme-switches select[aria-label="screensaver after"]', '10');
+    assert.strictEqual(await page.evaluate(() => [localStorage.getItem('tree-screensaver-minutes'), packStage.screensaver.delay]).then(x => x.join()), '10,600000');
+    // Off on one theme is off for the whole pack.
+    await page.uncheck('#switch-screensaver');
+    await page.evaluate(() => selectPackTheme('desk-test', 'mac'));
+    assert.deepStrictEqual(await cls(), ['tp-titlebar-mac']);
+    assert.strictEqual(await page.isChecked('#switch-screensaver'), false);
+    await page.reload(); await page.waitForFunction(() => packs.restored);
+    const st = await state(page);
+    assert.deepStrictEqual([st.pack, st.theme], ['desk-test', 'mac']);
+    assert.strictEqual(await page.evaluate(() => packStage.screensaver.delay), 600000, 'the wait survives a reload');
+    await ctx.close();
+    assert.deepStrictEqual(errors, []);
+  });
+  await test('Tree: the screensaver comes on when idle, and the waking key is not typed', async () => {
+    const { ctx, page } = await open(null);
+    await page.evaluate(p => { installPack(p); selectPackTheme('desk-test', 'win'); setScreensaverMinutes(1); }, D95);
+    await page.click('.cm-content');
+    await page.keyboard.type('hello');
+    await page.evaluate(() => { packStage.screensaver.show(); });
+    assert.ok(await page.evaluate(() => packStage.screensaver.on));
+    await page.keyboard.press('z');
+    assert.ok(!(await page.evaluate(() => packStage.screensaver.on)));
+    await page.keyboard.type('!');
+    const doc = await page.evaluate(() => view.state.doc.toString());
+    await ctx.close();
+    assert.ok(doc.includes('hello!') && !doc.includes('z'), JSON.stringify(doc.slice(-20)));
+  });
+  await test('Tree: a pack with effects from a newer version says so once, under the theme row', async () => {
+    const { ctx, page } = await open(null);
+    const p = clone(D95); p.themes[1].effects.push({ type: 'hologram', switch: 'holo' });
+    await page.evaluate(p => { installPack(p); selectPackTheme('desk-test', 'mac'); }, p);
+    await page.click('#theme-label');
+    assert.strictEqual(await page.textContent('#theme-switches .newer-note'), 'This pack has effects from a newer version. Update to see them.');
+    await page.keyboard.press('Escape');
+    await page.click('#theme-label');
+    assert.strictEqual(await page.$$eval('#theme-switches .newer-note', n => n.length), 0, 'once only');
+    // The pack file is kept as given, so a later Tree can draw what this one skips.
+    const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('tree-packs')).installed['desk-test'].themes[1].effects.some(e => e.type === 'hologram'));
+    await ctx.close();
+    assert.ok(kept, 'the unknown effect should be kept in storage');
+  });
   await test("Tree: Just Write locks the look, packs included", async () => {
     const { ctx, page } = await open(null);
     // The Packs screen open when Just Write starts: it closes, and nothing in it works
